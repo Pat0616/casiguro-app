@@ -3,7 +3,19 @@ import { io, Socket } from "socket.io-client";
 import type { AppNotification, Order } from "@/types";
 import { BASE_URL } from "./RestAPI";
 
-const SOCKET_URL = BASE_URL;
+// Live updates connect straight to the backend: Vercel's /api forwarding can't carry WebSockets. The socket doesn't
+// use the login cookie, so being on another site is fine here. VITE_SOCKET_URL is needed when VITE_API_URL is "/";
+// otherwise it defaults to the API address.
+function resolveSocketUrl(): string {
+  const raw = (import.meta.env.VITE_SOCKET_URL || "").trim();
+  if (!raw) {
+    if (!BASE_URL) console.warn("VITE_API_URL is \"/\" but VITE_SOCKET_URL is not set; live updates won't connect.");
+    return BASE_URL;
+  }
+  const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return url.replace(/\/+$/, "");
+}
+const SOCKET_URL = resolveSocketUrl();
 
 let socket: Socket | null = null;
 

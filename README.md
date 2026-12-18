@@ -35,24 +35,29 @@ with a code, then wait for an admin to approve them under **Accounts & Audit**.
 
 | Variable | Purpose |
 |---|---|
-| `VITE_API_URL` | Backend base URL, with no trailing slash. Defaults to `http://localhost:5000`. API calls and the live-update socket both use it. |
+| `VITE_API_URL` | Backend base URL, with no trailing slash. Defaults to `http://localhost:5000`. On Vercel: `/`, meaning "this site", whose `/api/*` is forwarded to the backend by `vercel.json`. |
+| `VITE_SOCKET_URL` | Live-update (Socket.IO) server. Defaults to `VITE_API_URL`; **required** when that is `/` (Vercel can't forward WebSockets). On Vercel: the backend's HTTPS URL. |
 
 Vite bakes `VITE_*` values in at **build time**. After changing one, restart `npm run dev` or rebuild.
 
 ## Deploying to Vercel (free Hobby plan)
 
-`vercel.json` holds the build settings and sends every path to `index.html`, so React Router links such as
-`/accounts/5` work on reload.
+`vercel.json` holds the build settings and two rewrites:
+- `/api/*` is **forwarded to the backend** (`https://159-223-82-88.sslip.io`, the DigitalOcean droplet). The browser
+  only ever talks to the Vercel site, so the login cookie is first-party. Called directly, the backend would be another
+  site, and Safari, iPhones, Brave and incognito windows block its cookie (login works, then every request is 401).
+  **If the backend address changes, update the destination in `vercel.json`.**
+- Every other path goes to `index.html`, so React Router links such as `/accounts/5` work on reload.
 
 1. Sign in at vercel.com with GitHub → **Add New → Project** → import this repository. Vercel reads `vercel.json`;
    leave the root directory as `./`.
-2. Under **Environment Variables** add `VITE_API_URL` = the backend's HTTPS URL (no trailing slash). An `http://`
-   backend is blocked by the browser on an `https://` page.
+2. Under **Environment Variables** add `VITE_API_URL` = `/` and `VITE_SOCKET_URL` = the backend's HTTPS URL
+   (`https://159-223-82-88.sslip.io`, no trailing slash). Live updates connect to it directly; they don't use the cookie.
 3. Deploy. Every push to `main` redeploys; other branches get preview URLs.
-4. In the backend `.env`, set `CLIENT_ORIGIN` to the exact Vercel URL (e.g. `https://casiguro.vercel.app`) and restart
+4. In the backend `.env`, set `CLIENT_ORIGIN` to the exact Vercel URL (`https://casiguro-app.vercel.app`) and restart
    it. Add preview URLs there too (comma-separated) if you want them to reach the API.
 
-Changing `VITE_API_URL` needs a **redeploy** (Deployments → ⋯ → Redeploy), since Vite bakes it in at build time.
+Changing a `VITE_*` value needs a **redeploy** (Deployments → ⋯ → Redeploy), since Vite bakes it in at build time.
 
 ## Features
 
@@ -93,16 +98,7 @@ src/
   App.tsx           Routes, plus the shared orders/notifications state kept live over the socket
 ```
 
-## Deploying (Vercel)
-
-1. Import this repo in Vercel. The framework preset **Vite** builds with `npm run build` into `dist`.
-2. Under **Settings → Environment Variables**, set `VITE_API_URL` to the deployed backend URL, e.g.
-   `https://casiguro-api.ondigitalocean.app`.
-3. On the backend, set `CLIENT_ORIGIN` to the Vercel URL so CORS and live updates accept it.
-4. Add a rewrite of all paths to `/index.html` (a `vercel.json`), so refreshing a page like `/orders` doesn't return 404.
-
-> The backend also needs a few production changes (cross-site login cookie, hosted-DB settings). See the backend
-> README's **Deploying** section.
+> Deploying: see **Deploying to Vercel** above. The backend's server setup is in the backend repo's `DEPLOYMENT.md`.
 
 ## Design system
 
