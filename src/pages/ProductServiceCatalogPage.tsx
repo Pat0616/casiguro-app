@@ -28,7 +28,19 @@ import { createCategory, getCategories } from "@/utils/categoryAPI";
 import CategoryManager from "@/components/catalog/CategoryManager";
 import { uploadImageToCloudinary } from "@/utils/CloudinaryAPI";
 import { cn } from "@/lib/utils";
+import PricingEditor, { pricingForSave, pricingProblem, toPricingValue, type PricingValue } from "@/components/catalog/PricingEditor";
+import { SHIRT_SIZES, perUnit, priceRangeLabel } from "@/lib/catalogOptions";
 import PriceInput from "@/components/ui/PriceInput";
+
+// "₱35.00", or "From ₱25.00" when the options have different prices
+function fromPrice(item: CatalogItem) {
+  const prices = (item.variants || []).length
+    ? (item.variants || []).flatMap((v) => (v.sizePrices?.length ? v.sizePrices.map((p) => p.price) : [v.price]))
+    : (item.sizePrices || []).map((p) => p.price);
+  if (prices.length === 0) return formatCurrency(item.basePrice);
+  const min = Math.min(...prices);
+  return min === Math.max(...prices) ? formatCurrency(min) : `From ${formatCurrency(min)}`;
+}
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // Cloudinary free-plan image limit
 const NEW_CATEGORY_OPTION = "__new_category__"; // dropdown value that opens the quick-add box, never saved
@@ -53,7 +65,8 @@ export default function ProductServiceCatalogPage() {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CatalogItem | null>(null);
-  const [formData, setFormData] = useState<CatalogItemPayload>({
+  // `sizes` = the price grid's size columns (editor only, not sent)
+  const [formData, setFormData] = useState<CatalogItemPayload & { sizes?: string[] }>({
     name: "",
     type: "product",
     basePrice: 0,
@@ -124,6 +137,11 @@ export default function ProductServiceCatalogPage() {
       type: "product",
       basePrice: 0,
       variants: [],
+      optionGroups: [],
+      unit: null,
+      usesSizes: false,
+      sizes: [...SHIRT_SIZES],
+      sizePrices: null,
       description: "",
       imageUrl: null,
       categoryId: null,
@@ -139,8 +157,7 @@ export default function ProductServiceCatalogPage() {
     setFormData({
       name: item.name,
       type: item.type,
-      basePrice: item.basePrice,
-      variants: item.variants || [],
+      ...toPricingValue(item),
       description: item.description || "",
       imageUrl: item.imageUrl || null,
       categoryId: item.categoryId || null,
@@ -227,6 +244,16 @@ export default function ProductServiceCatalogPage() {
     if (file) uploadImageFile(file);
   };
 
+  const pricingValue = (): PricingValue => ({
+    basePrice: formData.basePrice ?? 0,
+    optionGroups: formData.optionGroups || [],
+    variants: formData.variants || [],
+    unit: formData.unit ?? null,
+    usesSizes: Boolean(formData.usesSizes),
+    sizes: formData.sizes || [...SHIRT_SIZES],
+    sizePrices: formData.sizePrices || null,
+  });
+
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (imageUploading) {
@@ -241,29 +268,24 @@ export default function ProductServiceCatalogPage() {
       setFormError("Base price cannot be negative.");
       return;
     }
-    const variantNames = new Set<string>();
-    for (const [index, variant] of (formData.variants || []).entries()) {
-      const name = variant.name.trim();
-      if (!name) {
-        setFormError(`Enter a name for option #${index + 1}.`);
-        return;
-      }
-      if (!Number.isFinite(variant.price) || variant.price < 0) {
-        setFormError(`Enter a valid non-negative price for ${name}.`);
-        return;
-      }
-      if (variantNames.has(name.toLowerCase())) {
-        setFormError(`Option "${name}" is listed more than once.`);
-        return;
-      }
-      variantNames.add(name.toLowerCase());
+    const pricing = pricingForSave(pricingValue());
+    const problem = pricingProblem(pricing);
+    if (problem) {
+      setFormError(problem);
+      return;
     }
 
     try {
       setSaving(true);
       setFormError(null);
+      const { sizes: _sizeColumns, ...formFields } = formData;
+      const { sizes: _columns, ...pricingFields } = pricing;
       const payload: CatalogItemPayload = {
-        ...formData,
+        ...formFields,
+        ...pricingFields,
+        // With options, the reference price is the cheapest offered combination
+        basePrice: pricing.variants.length ? Math.min(...pricing.variants.map((v) => v.price)) : pricing.basePrice,
+        unit: pricing.unit?.trim() || null,
         categoryId: formData.categoryId || null,
       };
 
@@ -559,13 +581,17 @@ export default function ProductServiceCatalogPage() {
                     <div>
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Base reference price</p>
                       <p className="mt-0.5 font-mono text-lg font-bold text-slate-900">
-                        {item.variants?.length
-                          ? `From ${formatCurrency(Math.min(...item.variants.map((variant) => variant.price)))}`
-                          : formatCurrency(item.basePrice)}
+                        {fromPrice(item)}
                       </p>
-                      {Boolean(item.variants?.length) && (
-                        <p className="text-[11px] text-slate-500">{item.variants?.length} priced options</p>
-                      )}
+                      <p className="text-[11px] text-slate-500" title={item.variants?.length ? priceRangeLabel(item) : undefined}>
+                        {[
+                          perUnit(item.unit),
+                          item.variants?.length ? `${item.variants.length} option${item.variants.length === 1 ? "" : "s"}` : "",
+                          item.usesSizes ? "sizes" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -898,87 +924,10 @@ export default function ProductServiceCatalogPage() {
                     </div>
                   </div>
 
-                  <div>
-                    <div className="mb-2 flex items-center justify-between gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700">Priced options</label>
-                        <p className="mt-0.5 text-[11px] text-slate-400">Optional sizes or dimensions with their own prices.</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormData((current) => ({
-                            ...current,
-                            variants: [...(current.variants || []), { name: "", price: 0 }],
-                          }))
-                        }
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-sky-300 hover:text-sky-700"
-                      >
-                        Add option
-                      </button>
-                    </div>
-                    {(formData.variants || []).map((variant, index) => (
-                      <div key={index} className="mb-2 grid grid-cols-[minmax(0,1fr)_120px_auto] items-center gap-2">
-                        <input
-                          value={variant.name}
-                          onChange={(event) =>
-                            setFormData((current) => ({
-                              ...current,
-                              variants: (current.variants || []).map((option, optionIndex) =>
-                                optionIndex === index ? { ...option, name: event.target.value } : option
-                              ),
-                            }))
-                          }
-                          aria-label={`Option ${index + 1} name`}
-                          placeholder="e.g. Small or 4×6"
-                          className="min-w-0 rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                        />
-                        <PriceInput
-                          value={variant.price}
-                          onChange={(price) =>
-                            setFormData((current) => ({
-                              ...current,
-                              variants: (current.variants || []).map((option, optionIndex) =>
-                                optionIndex === index ? { ...option, price } : option
-                              ),
-                            }))
-                          }
-                          aria-label={`Option ${index + 1} price`}
-                          placeholder="Price"
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFormData((current) => ({
-                              ...current,
-                              variants: (current.variants || []).filter((_, optionIndex) => optionIndex !== index),
-                            }))
-                          }
-                          aria-label={`Remove option ${index + 1}`}
-                          className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Base Reference Price (₱) <span className="text-rose-500">*</span>
-                    </label>
-                    <PriceInput
-                      required
-                      placeholder="0.00"
-                      value={formData.basePrice ?? 0}
-                      onChange={(basePrice) => setFormData((current) => ({ ...current, basePrice }))}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      Used when no priced options are configured. Selected option prices are used in quotations and orders.
-                    </p>
-                  </div>
+                  <PricingEditor
+                    value={pricingValue()}
+                    onChange={(next) => setFormData((current) => ({ ...current, ...next }))}
+                  />
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Description</label>

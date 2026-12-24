@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Briefcase, Image as ImageIcon, Plus, Search, ShoppingBag } from "lucide-react";
 import type { CatalogItem, CatalogItemType, CatalogItemVariant } from "@/types";
 import { formatCurrency } from "@/lib/utils";
+import { hasOptions, perUnit, priceRangeLabel } from "@/lib/catalogOptions";
+import { OptionPickerDialog } from "./OptionPicker";
 
 interface CatalogShoppingGridProps {
   items: CatalogItem[];
@@ -19,7 +21,7 @@ export default function CatalogShoppingGrid({
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | CatalogItemType>("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
+  const [choosing, setChoosing] = useState<CatalogItem | null>(null);
   const categories = useMemo(
     () =>
       Array.from(
@@ -135,9 +137,8 @@ export default function CatalogShoppingGrid({
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
           {filteredItems.map((item) => {
             const count = cartCounts[item.id] || 0;
-            const variants = item.variants || [];
-            const selectedVariant = variants.find((variant) => variant.name === selectedVariants[item.id]);
-            const canAdd = variants.length === 0 || Boolean(selectedVariant);
+            const withOptions = hasOptions(item);
+            const unit = perUnit(item.unit);
             return (
               <article
                 key={item.id}
@@ -172,37 +173,26 @@ export default function CatalogShoppingGrid({
                     <h4 className="line-clamp-2 min-h-8 text-xs font-bold leading-4 text-slate-900" title={item.name}>{item.name}</h4>
                     <p className="truncate text-[10px] text-slate-500">{item.categoryName || "General"}</p>
                   </div>
-                  {variants.length > 0 && (
-                    <select
-                      aria-label={`Select option for ${item.name}`}
-                      value={selectedVariant?.name || ""}
-                      onChange={(event) =>
-                        setSelectedVariants((current) => ({ ...current, [item.id]: event.target.value }))
-                      }
-                      className="w-full rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                    >
-                      <option value="">Select option</option>
-                      {variants.map((variant) => (
-                        <option key={variant.name} value={variant.name}>
-                          {variant.name} — {formatCurrency(variant.price)}
-                        </option>
-                      ))}
-                    </select>
+                  {withOptions && (
+                    <p className="text-[10px] text-slate-500">
+                      {(item.optionGroups?.length ? item.optionGroups.map((g) => g.name).join(", ") : `${item.variants?.length} options`)}
+                    </p>
                   )}
                   <div className="mt-auto flex items-center justify-between gap-1 border-t border-slate-100 pt-1.5">
-                    <span className="truncate font-mono text-[11px] font-bold text-slate-900">
-                      {formatCurrency(selectedVariant?.price ?? item.basePrice)}
+                    <span className="min-w-0 truncate font-mono text-[11px] font-bold text-slate-900" title={`${priceRangeLabel(item)} ${unit}`.trim()}>
+                      {withOptions ? priceRangeLabel(item).split(" – ")[0] : formatCurrency(item.basePrice)}
+                      {withOptions && (item.variants?.length || 0) > 1 && <span className="font-sans font-medium text-slate-400">+</span>}
+                      {unit && <span className="ml-0.5 font-sans text-[9px] font-medium text-slate-500">/{item.unit}</span>}
                     </span>
                     <button
                       type="button"
-                      onClick={() => onAdd(item, selectedVariant)}
-                      disabled={!canAdd}
-                      aria-label={`Add ${item.name} to cart`}
-                      title={canAdd ? "Add to cart" : "Select an option first"}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-600 px-1.5 py-1 text-[11px] font-semibold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => (withOptions ? setChoosing(item) : onAdd(item))}
+                      aria-label={withOptions ? `Choose options for ${item.name}` : `Add ${item.name} to cart`}
+                      title={withOptions ? "Choose options" : "Add to cart"}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-600 px-1.5 py-1 text-[11px] font-semibold text-white transition hover:bg-sky-700"
                     >
                       <Plus className="h-3 w-3" />
-                      Add
+                      {withOptions ? "Choose" : "Add"}
                     </button>
                   </div>
                 </div>
@@ -211,6 +201,7 @@ export default function CatalogShoppingGrid({
           })}
         </div>
       )}
+      <OptionPickerDialog item={choosing} onClose={() => setChoosing(null)} onAdd={(item, variant) => onAdd(item, variant)} />
     </section>
   );
 }

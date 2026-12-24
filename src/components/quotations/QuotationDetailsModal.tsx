@@ -25,6 +25,8 @@ import {
   getQuotationPdf,
 } from "@/utils/quotationAPI";
 import PaymentFields, { EMPTY_PAYMENT_FORM, toPaymentInput, type PaymentForm } from "@/components/orders/PaymentFields";
+import { SizeBreakdownSummary } from "@/components/orders/SizeBreakdownInput";
+import { formatQuantity, savedLineAdjusted, savedUnitPriceLabel } from "@/lib/catalogOptions";
 
 function formatCurrency(n: number) {
   return "₱" + Number(n || 0).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -318,7 +320,8 @@ export default function QuotationDetailsModal({
             {/* Phones: one card per line item instead of a sideways-scrolling table */}
             <ul className={`${MOBILE_CARD_LIST} text-xs md:hidden`}>
               {quotation.items.map((it, idx) => {
-                const hasAdjustment = !it.isCustom && it.basePrice > 0 && Math.abs(it.finalUnitPrice - it.basePrice) > 0.001;
+                const hasAdjustment = savedLineAdjusted(it);
+                const perSize = savedUnitPriceLabel(it) === "Per size";
                 return (
                   <li key={it.id || idx} className="px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
@@ -329,14 +332,15 @@ export default function QuotationDetailsModal({
                       <span className="shrink-0 font-mono font-bold text-slate-900">{formatCurrency(it.subtotal)}</span>
                     </div>
                     {it.itemDescription && <p className="mt-0.5 text-[11px] text-slate-500">{it.itemDescription}</p>}
+                    <SizeBreakdownSummary sizes={it.sizeBreakdown} className="mt-1" />
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600">
                       <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                         {it.itemType === "service" ? <Briefcase className="h-3 w-3 text-sky-600" /> : <Boxes className="h-3 w-3 text-sky-600" />}
                         {it.category || "General"}
                       </span>
                       <span className="font-mono">
-                        {it.quantity} × {formatCurrency(it.finalUnitPrice)}
-                        {hasAdjustment && <span className="ml-1 text-slate-400 line-through">{formatCurrency(it.basePrice)}</span>}
+                        {formatQuantity(it.quantity, it.unit)} × {savedUnitPriceLabel(it)}
+                        {hasAdjustment && !perSize && <span className="ml-1 text-slate-400 line-through">{formatCurrency(it.basePrice)}</span>}
                       </span>
                     </div>
                     {hasAdjustment && it.priceAdjustmentReason && (
@@ -362,8 +366,7 @@ export default function QuotationDetailsModal({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
                   {quotation.items.map((it, idx) => {
-                    const hasAdjustment =
-                      !it.isCustom && it.basePrice > 0 && Math.abs(it.finalUnitPrice - it.basePrice) > 0.001;
+                    const hasAdjustment = savedLineAdjusted(it);
 
                     return (
                       <tr key={it.id || idx} className="hover:bg-slate-50/50">
@@ -375,6 +378,7 @@ export default function QuotationDetailsModal({
                           {it.itemDescription && (
                             <div className="text-[11px] text-slate-500 mt-0.5">{it.itemDescription}</div>
                           )}
+                          <SizeBreakdownSummary sizes={it.sizeBreakdown} className="mt-1" />
                           {hasAdjustment && it.priceAdjustmentReason && (
                             <div className="mt-1 inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200">
                               <span>Reason: {it.priceAdjustmentReason}</span>
@@ -391,12 +395,15 @@ export default function QuotationDetailsModal({
                             {it.category || "General"}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-center font-bold">{it.quantity}</td>
+                        <td className="px-4 py-3 text-center font-bold">
+                          {it.quantity}
+                          {it.unit && it.unit !== "pc" && <span className="ml-1 text-[10px] font-medium text-slate-400">{it.unit}</span>}
+                        </td>
                         <td className="px-4 py-3 text-right font-mono text-slate-500">
-                          {it.isCustom ? "Custom" : formatCurrency(it.basePrice)}
+                          {it.isCustom ? "Custom" : savedUnitPriceLabel(it) === "Per size" ? "Per size" : formatCurrency(it.basePrice)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
-                          {formatCurrency(it.finalUnitPrice)}
+                          {savedUnitPriceLabel(it)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
                           {formatCurrency(it.subtotal)}

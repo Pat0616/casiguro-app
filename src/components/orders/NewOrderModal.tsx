@@ -14,7 +14,8 @@ import {
 } from "lucide-react";
 import { cn, formatCurrency, todayKey } from "@/lib/utils";
 import { PAYMENT_METHOD_LABELS } from "@/lib/constants";
-import type { CatalogItem, NewOrderFormData, OrderType, PaymentMethod } from "@/types";
+import type { CatalogItem, NewOrderFormData, OrderType, PaymentMethod, SizePrice, SizeQuantity } from "@/types";
+import { cleanSizes, formatQuantity, hasSizes, lineAdjusted, sizeMismatch, sizePricesFor, withSizes } from "@/lib/catalogOptions";
 import Modal from "@/components/ui/Modal";
 import Field, { inputClass } from "@/components/ui/Field";
 import Button from "@/components/ui/Button";
@@ -40,6 +41,10 @@ interface OrderLineItem {
   itemName: string;
   itemDescription: string;
   selectedVariant: string | null;
+  unit: string | null;
+  usesSizes: boolean;
+  sizeBreakdown: SizeQuantity[] | null;
+  sizePrices?: SizePrice[] | null;
   category: string;
   itemType: "product" | "service";
   isCustom: boolean;
@@ -56,6 +61,9 @@ const makeEmptyItem = (): OrderLineItem => ({
   itemName: "",
   itemDescription: "",
   selectedVariant: null,
+  unit: null,
+  usesSizes: false,
+  sizeBreakdown: null,
   category: "General",
   itemType: "product",
   isCustom: true,
@@ -161,13 +169,15 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
 
   const handleAddCatalogItem = (catalogItem: CatalogItem, variant?: { name: string; price: number }) => {
     const basePrice = Number(variant?.price ?? catalogItem.basePrice ?? catalogItem.defaultUnitPrice ?? 0);
+    const sizePrices = sizePricesFor(catalogItem, variant?.name || null);
     setItems((prev) => {
       const existingIndex = prev.findIndex(
         (item) => item.productServiceId === catalogItem.id && item.selectedVariant === (variant?.name || null)
       );
       if (existingIndex >= 0) {
         return prev.map((item, index) =>
-          index === existingIndex
+          // A line with sizes gets its quantity from the sizes, so adding again leaves it alone
+          index === existingIndex && !hasSizes(item)
             ? { ...item, quantity: item.quantity + 1, subtotal: Number(((item.quantity + 1) * item.finalUnitPrice).toFixed(2)) }
             : item
         );
@@ -180,6 +190,9 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
           itemName: catalogItem.name,
           itemDescription: catalogItem.description || "",
           selectedVariant: variant?.name || null,
+          unit: catalogItem.unit || null,
+          usesSizes: Boolean(catalogItem.usesSizes),
+          sizePrices,
           category: catalogItem.categoryName || "General",
           itemType: catalogItem.type,
           isCustom: false,
@@ -209,6 +222,9 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
     );
   };
 
+  const handleSizesChange = (tempId: string, sizes: SizeQuantity[] | null) =>
+    setItems((prev) => prev.map((item) => (item.tempId === tempId ? withSizes(item, sizes) : item)));
+
   const handleContinue = () => {
     if (items.length === 0) {
       setFormError("Add at least one product or service to continue.");
@@ -223,8 +239,13 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
         setFormError(`Enter a quantity of at least 1 for ${item.itemName}.`);
         return;
       }
-      if (item.productServiceId && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001 && !item.priceAdjustmentReason.trim()) {
+      if (lineAdjusted(item) && !item.priceAdjustmentReason.trim()) {
         setFormError(`Add a price adjustment reason for ${item.itemName}.`);
+        return;
+      }
+      const sizeError = sizeMismatch(item.sizeBreakdown, item.quantity);
+      if (sizeError) {
+        setFormError(`${item.itemName}: ${sizeError}`);
         return;
       }
     }
@@ -262,6 +283,8 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
       itemName: item.itemName.trim(),
       itemDescription: item.itemDescription.trim() || undefined,
       selectedVariant: item.selectedVariant,
+      unit: item.unit,
+      sizeBreakdown: cleanSizes(item.sizeBreakdown),
       category: item.category.trim() || "General",
       itemType: item.itemType,
       isCustom: item.isCustom,
@@ -269,7 +292,7 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
       basePrice: item.basePrice,
       finalUnitPrice: item.finalUnitPrice,
       priceAdjustmentReason:
-        item.productServiceId && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001
+        lineAdjusted(item)
           ? item.priceAdjustmentReason.trim()
           : null,
       subtotal: item.subtotal,
@@ -363,6 +386,7 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
                 onAddCustom={() => setItems((prev) => [...prev, makeEmptyItem()])}
                 onChange={handleChangeItem}
                 onRemove={(tempId) => setItems((prev) => prev.filter((item) => item.tempId !== tempId))}
+                onSizesChange={handleSizesChange}
                 onContinue={handleContinue}
                 continueLabel="Order details"
               />
@@ -384,7 +408,7 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
                 <div className="space-y-3">
                   {items.map((item) => {
                     const catalogItem = catalogItems.find((catalog) => catalog.id === item.productServiceId);
-                    const adjusted = !item.isCustom && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001;
+                    const adjusted = lineAdjusted(item);
                     return (
                       <div key={item.tempId} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[88px_minmax(0,1fr)_auto]">
                         <div className="h-20 w-full overflow-hidden rounded-lg bg-slate-100 sm:w-[88px]">
@@ -450,6 +474,7 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
                     onAddCustom={() => setItems((prev) => [...prev, makeEmptyItem()])}
                     onChange={handleChangeItem}
                     onRemove={(tempId) => setItems((prev) => prev.filter((item) => item.tempId !== tempId))}
+                    onSizesChange={handleSizesChange}
                     onContinue={() => {
                       setMobileCartOpen(false);
                       handleContinue();
@@ -551,7 +576,7 @@ export default function NewOrderModal({ open, onClose, onCreate }: NewOrderModal
               <aside className="h-fit rounded-2xl border border-slate-200 bg-slate-50 p-4">
                 <h3 className="font-bold text-slate-900">Order summary</h3>
                 <div className="mt-3 space-y-2 border-b border-slate-200 pb-3">
-                  {items.map((item) => <div key={item.tempId} className="flex justify-between gap-3 text-xs"><span className="line-clamp-1 text-slate-600">{item.quantity} × {item.itemName}{item.selectedVariant ? ` (${item.selectedVariant})` : ""}</span><span className="shrink-0 font-semibold text-slate-800">{formatCurrency(item.subtotal)}</span></div>)}
+                  {items.map((item) => <div key={item.tempId} className="flex justify-between gap-3 text-xs"><span className="line-clamp-1 text-slate-600">{formatQuantity(item.quantity, item.unit)} × {item.itemName}{item.selectedVariant ? ` (${item.selectedVariant})` : ""}</span><span className="shrink-0 font-semibold text-slate-800">{formatCurrency(item.subtotal)}</span></div>)}
                 </div>
                 <div className="mt-3 flex justify-between text-sm font-bold"><span>Total</span><span>{formatCurrency(totalOrderAmount)}</span></div>
                 <p className="mt-1 text-xs text-slate-500">{totalQuantity} total units</p>

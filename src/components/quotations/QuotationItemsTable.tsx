@@ -6,6 +6,9 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { MOBILE_CARD_LIST } from "@/lib/constants";
 import PriceInput from "@/components/ui/PriceInput";
 import QuantityInput from "@/components/ui/QuantityInput";
+import SizeBreakdownInput from "@/components/orders/SizeBreakdownInput";
+import type { SizeQuantity } from "@/types";
+import { hasSizes, lineAdjusted, sizesVary } from "@/lib/catalogOptions";
 
 type EditableField = "itemName" | "category" | "quantity" | "finalUnitPrice" | "priceAdjustmentReason";
 
@@ -18,13 +21,21 @@ interface QuotationItemsTableProps {
   onChange: (tempId: string, field: EditableField, value: string) => void;
   onRemove: (tempId: string) => void;
   onAddCustom: () => void;
+  onSizesChange?: (tempId: string, sizes: SizeQuantity[] | null) => void;
 }
 
 // Inputs look like plain document text until hovered or focused
 const cellInput =
   "w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-slate-900 transition hover:border-slate-200 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500";
 
-export default function QuotationItemsTable({ items, categoryNames, totalQuantity, totalAmount, onChange, onRemove, onAddCustom }: QuotationItemsTableProps) {
+export default function QuotationItemsTable({ items, categoryNames, totalQuantity, totalAmount, onChange, onRemove, onAddCustom, onSizesChange }: QuotationItemsTableProps) {
+  const showSizesFor = (item: ShoppingCartLine) => Boolean(onSizesChange) && (Boolean(item.usesSizes) || item.sizeBreakdown != null);
+  const addSizesButton = (item: ShoppingCartLine) =>
+    onSizesChange && item.isCustom && !showSizesFor(item) ? (
+      <button type="button" onClick={() => onSizesChange(item.tempId, [])} className="text-[11px] font-semibold text-sky-700 hover:underline">
+        + Add shirt sizes
+      </button>
+    ) : null;
   return (
     <section className="flex min-h-0 flex-col rounded-xl border border-slate-200 bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
@@ -51,7 +62,8 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
         ) : (
           <ol className={MOBILE_CARD_LIST}>
             {items.map((item, index) => {
-              const adjusted = !item.isCustom && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001;
+              const adjusted = lineAdjusted(item);
+              const sized = hasSizes(item);
               const needsReason = adjusted && !item.priceAdjustmentReason?.trim();
               return (
                 <li key={item.tempId} className="space-y-2 px-4 py-3">
@@ -99,33 +111,47 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
 
                   <div className="grid grid-cols-[5rem_1fr] gap-2 pl-7">
                     <label className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                      Qty
-                      <QuantityInput
-                        value={item.quantity}
-                        onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
-                        aria-label={`Item ${index + 1} quantity`}
-                        className={cn(cellInput, "mt-0.5 border-slate-200 bg-white text-center font-mono")}
-                      />
+                      Qty{item.unit && item.unit !== "pc" ? ` (${item.unit})` : ""}
+                      {sized ? (
+                        <p className="mt-0.5 px-2 py-1 text-center font-mono text-sm normal-case text-slate-900">{item.quantity}</p>
+                      ) : (
+                        <QuantityInput
+                          value={item.quantity}
+                          onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
+                          aria-label={`Item ${index + 1} quantity`}
+                          className={cn(cellInput, "mt-0.5 border-slate-200 bg-white text-center font-mono")}
+                        />
+                      )}
                     </label>
                     <label className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
                       Unit price
-                      <PriceInput
-                        value={item.finalUnitPrice}
-                        onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
-                        aria-label={`Item ${index + 1} unit price`}
-                        className={cn(cellInput, "mt-0.5 border-slate-200 bg-white text-right font-mono", adjusted && "border-amber-300 bg-amber-50")}
-                      />
+                      {sized ? (
+                        <p className="mt-0.5 px-2 py-1 text-right font-mono text-sm normal-case text-slate-900">
+                          {sizesVary(item) ? "Per size" : formatCurrency(item.finalUnitPrice)}
+                        </p>
+                      ) : (
+                        <PriceInput
+                          value={item.finalUnitPrice}
+                          onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
+                          aria-label={`Item ${index + 1} unit price`}
+                          className={cn(cellInput, "mt-0.5 border-slate-200 bg-white text-right font-mono", adjusted && "border-amber-300 bg-amber-50")}
+                        />
+                      )}
                     </label>
                   </div>
 
                   <div className="flex items-center justify-between pl-7 text-xs">
-                    <span className="text-slate-400">{adjusted && <span className="line-through">{formatCurrency(item.basePrice)}</span>}</span>
+                    <span className="text-slate-400">{adjusted && !sized && <span className="line-through">{formatCurrency(item.basePrice)}</span>}</span>
                     <span>
                       <span className="text-slate-500">Amount </span>
                       <span className="font-mono font-semibold text-slate-900">{formatCurrency(item.subtotal)}</span>
                     </span>
                   </div>
 
+                  {showSizesFor(item) && onSizesChange && (
+                    <SizeBreakdownInput className="ml-7" line={item} onChange={(sizes) => onSizesChange(item.tempId, sizes)} />
+                  )}
+                  {addSizesButton(item) && <div className="pl-7">{addSizesButton(item)}</div>}
                   {adjusted && (
                     <label className="ml-7 block rounded-md bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-800">
                       <span className="flex items-center gap-1.5">
@@ -152,7 +178,7 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
       {items.length > 0 && (
         <div className="flex items-center justify-between gap-3 border-t-2 border-slate-300 bg-slate-50 px-4 py-3 md:hidden">
           <span className="text-xs text-slate-500">
-            {items.length} line{items.length === 1 ? "" : "s"} · {totalQuantity} pcs
+            {items.length} line{items.length === 1 ? "" : "s"} · {totalQuantity} total qty
           </span>
           <span className="text-right">
             <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">Total Amount</span>
@@ -183,11 +209,14 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
               </tr>
             ) : (
               items.map((item, index) => {
-                const adjusted = !item.isCustom && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001;
+                const adjusted = lineAdjusted(item);
+              const sized = hasSizes(item);
                 const needsReason = adjusted && !item.priceAdjustmentReason?.trim();
+                const sizes = showSizesFor(item);
+                const addSizes = addSizesButton(item);
                 return (
                   <Fragment key={item.tempId}>
-                    <tr className={cn("align-top", !adjusted && "border-b border-slate-100")}>
+                    <tr className={cn("align-top", !adjusted && !sizes && "border-b border-slate-100")}>
                       <td className="px-3 py-2.5 text-center font-mono text-xs text-slate-500">{index + 1}</td>
                       <td className="px-3 py-1.5">
                         {item.isCustom ? (
@@ -207,6 +236,7 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
                             >
                               {withCurrent(categoryNames, item.category).map((category) => <option key={category} value={category}>{category}</option>)}
                             </select>
+                            {addSizes && <div className="px-1.5">{addSizes}</div>}
                           </div>
                         ) : (
                           <div className="px-2 py-1">
@@ -219,21 +249,32 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
                       </td>
                       <td className="px-3 py-2.5 text-slate-700">{item.selectedVariant || <span className="text-slate-300">—</span>}</td>
                       <td className="px-3 py-1.5">
-                        <QuantityInput
-                          value={item.quantity}
-                          onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
-                          aria-label={`Item ${index + 1} quantity`}
-                          className={cn(cellInput, "text-center font-mono")}
-                        />
+                        {sized ? (
+                          <p className="px-2 py-1 text-center font-mono text-sm text-slate-900" title="Set by the sizes below">{item.quantity}</p>
+                        ) : (
+                          <QuantityInput
+                            value={item.quantity}
+                            onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
+                            aria-label={`Item ${index + 1} quantity`}
+                            className={cn(cellInput, "text-center font-mono")}
+                          />
+                        )}
+                        {item.unit && item.unit !== "pc" && <p className="text-center text-[10px] text-slate-400">{item.unit}</p>}
                       </td>
                       <td className="px-3 py-1.5">
-                        <PriceInput
-                          value={item.finalUnitPrice}
-                          onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
-                          aria-label={`Item ${index + 1} unit price`}
-                          className={cn(cellInput, "text-right font-mono", adjusted && "border-amber-300 bg-amber-50")}
-                        />
-                        {adjusted && (
+                        {sized ? (
+                          <p className="px-2 py-1 text-right font-mono text-sm text-slate-900" title="Each size has its own price below">
+                            {sizesVary(item) ? "Per size" : formatCurrency(item.finalUnitPrice)}
+                          </p>
+                        ) : (
+                          <PriceInput
+                            value={item.finalUnitPrice}
+                            onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
+                            aria-label={`Item ${index + 1} unit price`}
+                            className={cn(cellInput, "text-right font-mono", adjusted && "border-amber-300 bg-amber-50")}
+                          />
+                        )}
+                        {adjusted && !sized && (
                           <p className="mt-0.5 pr-2 text-right text-[10px] text-slate-400 line-through">{formatCurrency(item.basePrice)}</p>
                         )}
                       </td>
@@ -249,6 +290,15 @@ export default function QuotationItemsTable({ items, categoryNames, totalQuantit
                         </button>
                       </td>
                     </tr>
+                    {sizes && onSizesChange && (
+                      <tr className={cn(!adjusted && "border-b border-slate-100")}>
+                        <td />
+                        <td colSpan={5} className="px-3 pb-2.5">
+                          <SizeBreakdownInput className="max-w-md" line={item} onChange={(next) => onSizesChange(item.tempId, next)} />
+                        </td>
+                        <td />
+                      </tr>
+                    )}
                     {adjusted && (
                       <tr className="border-b border-slate-100">
                         <td />

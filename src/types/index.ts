@@ -62,9 +62,38 @@ export type CustomerPaymentFilter = "all" | "unpaid" | "partial" | "paid";
 export type CatalogItemType = "product" | "service";
 export type QuotationStatus = "draft" | "sent" | "accepted" | "rejected" | "expired";
 
+/** One choice list of a catalog item, e.g. { name: "Print area", values: ["Front only", "Front & Back"] } */
+export interface CatalogOptionGroup {
+  name: string;
+  values: string[];
+}
+
+/**
+ * A priced option. With option groups, one variant = one offered combination: `options` holds a value per group and
+ * `name` is those values joined with " · ". Legacy items have flat variants (name + price only).
+ */
 export interface CatalogItemVariant {
   name: string;
+  /** With size prices: the lowest size price ("From") */
   price: number;
+  options?: Record<string, string>;
+  /** Apparel (usesSizes): the sizes this combination is offered in, each with its own price */
+  sizePrices?: SizePrice[];
+}
+
+export interface SizePrice {
+  size: string;
+  price: number;
+}
+
+/** Shirt sizes on one order/quotation line; the quantities add up to the line quantity. */
+/** One size of a line. unitPrice/basePrice are missing on lines saved before size prices existed (= the line's price). */
+export interface SizeQuantity {
+  size: string;
+  quantity: number;
+  unitPrice?: number;
+  /** Catalog price of this size when it was added (set by the server) */
+  basePrice?: number;
 }
 
 export interface CatalogItem {
@@ -74,6 +103,14 @@ export interface CatalogItem {
   basePrice: number;
   defaultUnitPrice?: number;
   variants?: CatalogItemVariant[];
+  /** Empty = legacy flat options (or none) */
+  optionGroups?: CatalogOptionGroup[];
+  /** Selling unit (pc, sqft, meter, ream…); null = per piece */
+  unit?: string | null;
+  /** Lines of this item can record a shirt size breakdown */
+  usesSizes?: boolean;
+  /** Size prices of an apparel item without options (with options they live on each variant) */
+  sizePrices?: SizePrice[] | null;
   description: string;
   imageUrl?: string | null;
   isStockItem: boolean;
@@ -101,6 +138,8 @@ export interface QuotationItem {
   itemDescription?: string;
   category?: string;
   selectedVariant?: string | null;
+  unit?: string | null;
+  sizeBreakdown?: SizeQuantity[] | null;
   itemType: CatalogItemType;
   isCustom: boolean;
   quantity: number;
@@ -137,6 +176,8 @@ export interface OrderItem {
   itemDescription?: string;
   category?: string;
   selectedVariant?: string | null;
+  unit?: string | null;
+  sizeBreakdown?: SizeQuantity[] | null;
   itemType: CatalogItemType;
   isCustom: boolean;
   quantity: number;

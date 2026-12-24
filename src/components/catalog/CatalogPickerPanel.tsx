@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
-import { Image as ImageIcon, Plus, Search, ShoppingBag, X } from "lucide-react";
+import { ChevronDown, Image as ImageIcon, Plus, Search, ShoppingBag, X } from "lucide-react";
 import type { CatalogItem, CatalogItemType, CatalogItemVariant } from "@/types";
 import { cn, formatCurrency } from "@/lib/utils";
+import { findVariant, hasOptions, normalizePicks, perUnit, priceRangeLabel, variantPriceLabel, type OptionPicks } from "@/lib/catalogOptions";
+import OptionPicker from "./OptionPicker";
 
 interface CatalogPickerPanelProps {
   items: CatalogItem[];
@@ -17,7 +19,9 @@ export default function CatalogPickerPanel({ items, loading, cartCounts, onAdd, 
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | CatalogItemType>("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
+  // Option picks per item; the item whose options are expanded
+  const [picksById, setPicksById] = useState<Record<string, OptionPicks>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const categories = useMemo(
     () =>
@@ -114,9 +118,12 @@ export default function CatalogPickerPanel({ items, loading, cartCounts, onAdd, 
           <ul className="space-y-1.5">
             {filteredItems.map((item) => {
               const count = cartCounts[item.id] || 0;
-              const variants = item.variants || [];
-              const selectedVariant = variants.find((variant) => variant.name === selectedVariants[item.id]);
-              const canAdd = variants.length === 0 || Boolean(selectedVariant);
+              const withOptions = hasOptions(item);
+              const open = withOptions && openId === item.id;
+              const picks = picksById[item.id] || normalizePicks(item, {});
+              const selectedVariant = withOptions ? findVariant(item, picks) : undefined;
+              const canAdd = !withOptions || Boolean(selectedVariant);
+              const unit = perUnit(item.unit);
               return (
                 <li key={item.id} className="rounded-lg border border-slate-100 p-2 transition hover:border-sky-200 hover:bg-sky-50/30">
                   <div className="flex gap-2">
@@ -141,29 +148,44 @@ export default function CatalogPickerPanel({ items, loading, cartCounts, onAdd, 
                       </p>
                     </div>
                   </div>
+                  {open && (
+                    <div className="mt-2 rounded-md bg-slate-50 p-2">
+                      <OptionPicker
+                        compact
+                        item={item}
+                        picks={picks}
+                        onChange={(next) => setPicksById((current) => ({ ...current, [item.id]: next }))}
+                      />
+                    </div>
+                  )}
                   <div className="mt-1.5 flex items-center gap-1.5">
-                    {variants.length > 0 ? (
-                      <select
-                        aria-label={`Select option for ${item.name}`}
-                        value={selectedVariant?.name || ""}
-                        onChange={(event) => setSelectedVariants((current) => ({ ...current, [item.id]: event.target.value }))}
-                        className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 focus:border-sky-500 focus:outline-none"
+                    {withOptions && !open ? (
+                      <button
+                        type="button"
+                        onClick={() => setOpenId(item.id)}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-left text-[11px] text-slate-700 hover:border-sky-300"
                       >
-                        <option value="">Select option</option>
-                        {variants.map((variant) => (
-                          <option key={variant.name} value={variant.name}>
-                            {variant.name} — {formatCurrency(variant.price)}
-                          </option>
-                        ))}
-                      </select>
+                        <span className="truncate">{selectedVariant ? selectedVariant.name : `Choose options · ${priceRangeLabel(item)}`}</span>
+                        <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+                      </button>
                     ) : (
-                      <span className="flex-1 font-mono text-[11px] font-bold text-slate-800">{formatCurrency(item.basePrice)}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-slate-800">
+                        {withOptions ? (selectedVariant ? variantPriceLabel(selectedVariant) : "Pick each option") : formatCurrency(item.basePrice)}
+                        {unit && (!withOptions || selectedVariant) && <span className="ml-1 font-sans font-medium text-slate-500">{unit}</span>}
+                      </span>
                     )}
                     <button
                       type="button"
-                      onClick={() => onAdd(item, selectedVariant)}
-                      disabled={!canAdd}
-                      title={canAdd ? "Add to quotation" : "Select an option first"}
+                      onClick={() => {
+                        if (withOptions && !selectedVariant) {
+                          setOpenId(item.id);
+                          return;
+                        }
+                        onAdd(item, selectedVariant);
+                        setOpenId(null);
+                      }}
+                      disabled={open && !canAdd}
+                      title={canAdd ? "Add to quotation" : "Pick each option first"}
                       className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Plus className="h-3 w-3" />

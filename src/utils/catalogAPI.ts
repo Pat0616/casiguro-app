@@ -1,12 +1,17 @@
 // casiguro-app/src/utils/catalogAPI.ts
 import { apiRequest } from "./RestAPI";
-import type { CatalogItem, CatalogItemType, CatalogItemVariant } from "@/types";
+import type { CatalogItem, CatalogItemType, CatalogItemVariant, CatalogOptionGroup, SizePrice } from "@/types";
 
 export interface CatalogItemPayload {
   name: string;
   type: CatalogItemType;
   basePrice: number;
   variants?: CatalogItemVariant[];
+  optionGroups?: CatalogOptionGroup[];
+  unit?: string | null;
+  usesSizes?: boolean;
+  /** Size prices of an apparel item without options */
+  sizePrices?: SizePrice[] | null;
   description?: string;
   imageUrl?: string | null;
   categoryId?: string | null;

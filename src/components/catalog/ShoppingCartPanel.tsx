@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Briefcase, ChevronLeft, ChevronRight, Image as ImageIcon, Plus, Trash2, X } from "lucide-react";
-import type { CatalogItem } from "@/types";
+import type { CatalogItem, SizePrice, SizeQuantity } from "@/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import PriceInput from "@/components/ui/PriceInput";
 import QuantityInput from "@/components/ui/QuantityInput";
 import { withCurrent } from "@/utils/categoryAPI";
+import { formatQuantity, hasSizes, lineAdjusted, perUnit, sizesVary } from "@/lib/catalogOptions";
+import SizeBreakdownInput from "@/components/orders/SizeBreakdownInput";
 
 export interface ShoppingCartLine {
   tempId: string;
@@ -13,6 +15,13 @@ export interface ShoppingCartLine {
   itemDescription?: string;
   category?: string;
   selectedVariant?: string | null;
+  /** Selling unit from the catalog (sqft, meter…); null = per piece */
+  unit?: string | null;
+  /** The catalog item records shirt sizes */
+  usesSizes?: boolean;
+  sizeBreakdown?: SizeQuantity[] | null;
+  /** Catalog price of each size for the picked option (apparel); null = sizes are priced at the line price */
+  sizePrices?: SizePrice[] | null;
   itemType: "product" | "service";
   isCustom: boolean;
   quantity: number;
@@ -36,6 +45,8 @@ interface ShoppingCartPanelProps {
     value: string
   ) => void;
   onRemove: (tempId: string) => void;
+  /** Shirt sizes of a line; without it the size input is hidden */
+  onSizesChange?: (tempId: string, sizes: SizeQuantity[] | null) => void;
   onContinue?: () => void;
   continueLabel?: string;
   emptyMessage?: string;
@@ -52,6 +63,7 @@ export default function ShoppingCartPanel({
   onAddCustom,
   onChange,
   onRemove,
+  onSizesChange,
   onContinue,
   continueLabel = "Continue",
   emptyMessage = "Add a product or service to start your order.",
@@ -99,7 +111,10 @@ export default function ShoppingCartPanel({
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
             {items.slice((page - 1) * pageSize, page * pageSize).map((item) => {
               const catalogItem = catalogItems.find((catalog) => catalog.id === item.productServiceId);
-              const adjusted = !item.isCustom && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001;
+              const adjusted = lineAdjusted(item);
+              const sized = hasSizes(item);
+              const unit = perUnit(item.unit);
+              const showSizes = Boolean(onSizesChange) && (item.usesSizes || item.sizeBreakdown != null);
               return (
                 <article key={item.tempId} className="rounded-xl border border-slate-200 p-3">
                 <div className="flex gap-3">
@@ -127,7 +142,7 @@ export default function ShoppingCartPanel({
                           )}
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             {item.itemType === "service" && <Briefcase className="mr-1 inline h-3 w-3" />}
-                            {item.itemType === "service" ? "Service" : "Product"} · Base {formatCurrency(item.basePrice)}
+                            {item.itemType === "service" ? "Service" : "Product"} · Base {formatCurrency(item.basePrice)}{unit && ` ${unit}`}
                           </p>
                         </div>
                       )}
@@ -154,22 +169,48 @@ export default function ShoppingCartPanel({
 
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <label className="text-[11px] font-semibold text-slate-600">
-                    Quantity
-                    <QuantityInput
-                      value={item.quantity}
-                      onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm"
-                    />
+                    Quantity{item.unit && item.unit !== "pc" ? ` (${item.unit})` : ""}
+                    {sized ? (
+                      <p className="mt-1 rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5 text-sm text-slate-700">{item.quantity} <span className="text-[10px] text-slate-400">from sizes</span></p>
+                    ) : (
+                      <QuantityInput
+                        value={item.quantity}
+                        onChange={(quantity) => onChange(item.tempId, "quantity", String(quantity))}
+                        className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm"
+                      />
+                    )}
                   </label>
                   <label className="text-[11px] font-semibold text-slate-600">
-                    Unit price
-                    <PriceInput
-                      value={item.finalUnitPrice}
-                      onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
-                      className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-sm ${adjusted ? "border-amber-400 bg-amber-50" : "border-slate-200"}`}
-                    />
+                    {unit ? `Price ${unit}` : "Unit price"}
+                    {sized ? (
+                      <p className="mt-1 rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5 text-sm text-slate-700">
+                        {sizesVary(item) ? "Per size" : formatCurrency(item.finalUnitPrice)}
+                      </p>
+                    ) : (
+                      <PriceInput
+                        value={item.finalUnitPrice}
+                        onChange={(price) => onChange(item.tempId, "finalUnitPrice", String(price))}
+                        className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-sm ${adjusted ? "border-amber-400 bg-amber-50" : "border-slate-200"}`}
+                      />
+                    )}
                   </label>
                 </div>
+                {showSizes && onSizesChange && (
+                  <SizeBreakdownInput
+                    className="mt-2"
+                    line={item}
+                    onChange={(sizes) => onSizesChange(item.tempId, sizes)}
+                  />
+                )}
+                {!showSizes && onSizesChange && item.isCustom && (
+                  <button
+                    type="button"
+                    onClick={() => onSizesChange(item.tempId, [])}
+                    className="mt-2 text-[11px] font-semibold text-sky-700 hover:underline"
+                  >
+                    + Add shirt sizes
+                  </button>
+                )}
                 {adjusted && (
                   <label className="mt-2 block text-[11px] font-semibold text-amber-800">
                     Price adjustment reason
@@ -182,7 +223,9 @@ export default function ShoppingCartPanel({
                   </label>
                 )}
                 <div className="mt-2 flex justify-between border-t border-slate-100 pt-2 text-xs">
-                  <span className="text-slate-500">{item.quantity} × {formatCurrency(item.finalUnitPrice)}</span>
+                  <span className="text-slate-500">
+                    {formatQuantity(item.quantity, item.unit)} × {sized && sizesVary(item) ? "size prices" : formatCurrency(item.finalUnitPrice)}
+                  </span>
                   <span className="font-bold text-slate-900">{formatCurrency(item.subtotal)}</span>
                 </div>
                 </article>

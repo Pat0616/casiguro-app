@@ -15,7 +15,9 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { getCatalogItems } from "@/utils/catalogAPI";
 import { categoryOptionNames, getCategories, withCurrent } from "@/utils/categoryAPI";
 import { getOrderById, updateOrderItems, type OrderItemEditLine } from "@/utils/orderAPI";
-import type { CatalogItem, CatalogItemVariant, Order, OrderItem } from "@/types";
+import type { CatalogItem, CatalogItemVariant, Order, OrderItem, SizePrice, SizeQuantity } from "@/types";
+import SizeBreakdownInput from "@/components/orders/SizeBreakdownInput";
+import { cleanSizes, hasSizes, lineAdjusted, lineSubtotal, perUnit, sizeMismatch, sizePricesFor, sizesVary, withSizes } from "@/lib/catalogOptions";
 
 interface EditOrderItemsModalProps {
   order: Order | null;
@@ -29,6 +31,11 @@ interface Line {
   productServiceId: string | null;
   itemName: string;
   selectedVariant: string | null;
+  unit: string | null;
+  usesSizes: boolean;
+  sizeBreakdown: SizeQuantity[] | null;
+  /** Catalog size prices of a new line's option (existing lines look them up in the loaded catalog) */
+  sizePrices?: SizePrice[] | null;
   itemDescription: string;
   category: string;
   itemType: "product" | "service";
@@ -51,6 +58,16 @@ function fromOrderItem(item: OrderItem): Line {
     productServiceId: item.productServiceId ?? null,
     itemName: item.itemName,
     selectedVariant: item.selectedVariant ?? null,
+    unit: item.unit ?? null,
+    usesSizes: Boolean(item.sizeBreakdown),
+    // Sizes saved before size prices existed are priced at the line's price
+    sizeBreakdown: item.sizeBreakdown
+      ? item.sizeBreakdown.map((s) => ({
+          ...s,
+          unitPrice: s.unitPrice ?? Number(item.finalUnitPrice),
+          basePrice: s.basePrice ?? Number(item.basePrice),
+        }))
+      : null,
     itemDescription: item.itemDescription || "",
     category: item.category || "General",
     itemType: item.itemType,
@@ -64,14 +81,17 @@ function fromOrderItem(item: OrderItem): Line {
   };
 }
 
-// Same rule as the server: only a catalog item whose price differs from its catalog price needs a reason
-const isAdjusted = (line: Line) =>
-  Boolean(line.productServiceId) && !line.isCustom && Math.abs(line.finalUnitPrice - line.basePrice) > 0.001;
+// Same rule as the server: only a catalog item whose price (or a size's price) differs from the catalog needs a reason
+const isAdjusted = (line: Line) => lineAdjusted(line);
+
+const sizesKey = (sizes?: SizeQuantity[] | null) => JSON.stringify(cleanSizes(sizes));
 
 const lineChanged = (line: Line) =>
   !line.original ||
+  sizesKey(line.sizeBreakdown) !== sizesKey(fromOrderItem(line.original).sizeBreakdown) ||
   line.quantity !== Number(line.original.quantity) ||
-  cents(line.finalUnitPrice) !== cents(Number(line.original.finalUnitPrice)) ||
+  cents(lineSubtotal(line)) !== cents(Number(line.original.subtotal)) ||
+  (!hasSizes(line) && cents(line.finalUnitPrice) !== cents(Number(line.original.finalUnitPrice))) ||
   (isAdjusted(line) && line.priceAdjustmentReason.trim() !== (line.original.priceAdjustmentReason || ""));
 
 export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrderItemsModalProps) {
@@ -118,15 +138,27 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
 
   if (!order || !base) return null;
 
+  // Catalog size prices for each line's option (new lines carry them; existing lines take them from the catalog)
+  const priced = (line: Line): Line =>
+    line.sizePrices !== undefined || line.isCustom || !line.productServiceId
+      ? line
+      : { ...line, sizePrices: sizePricesFor(catalogItems.find((c) => c.id === line.productServiceId), line.selectedVariant) };
+  const viewLines = lines.map(priced);
+
   const oldTotal = Number(base.totalPrice) || 0;
-  const newTotal = lines.reduce((sum, line) => sum + cents(line.quantity * line.finalUnitPrice), 0) / 100;
+  const newTotal = viewLines.reduce((sum, line) => sum + cents(lineSubtotal(line)), 0) / 100;
   const paid = (base.payments || []).filter((p) => !p.voidedAt).reduce((sum, p) => sum + Number(p.amount), 0);
   const newBalance = Math.max(0, newTotal - paid);
   const belowPaid = cents(newTotal) < cents(paid);
-  const hasChanges = removed.length > 0 || lines.some(lineChanged);
+  const hasChanges = removed.length > 0 || viewLines.some(lineChanged);
 
   const update = (key: string, patch: Partial<Line>) =>
     setLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)));
+  // With sizes filled, the sizes decide the quantity and the (average) unit price
+  const updateSizes = (line: Line, sizes: SizeQuantity[] | null) => {
+    const next = withSizes({ ...line, subtotal: 0 }, sizes);
+    update(line.key, { sizeBreakdown: next.sizeBreakdown ?? null, quantity: next.quantity, finalUnitPrice: next.finalUnitPrice });
+  };
 
   const handleAddCatalogItem = (item: CatalogItem, variant?: CatalogItemVariant) => {
     const variantName = variant?.name || null;
@@ -134,7 +166,10 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
     setLines((prev) => {
       // Same item and option already listed: one more of it
       const existing = prev.find((line) => line.productServiceId === item.id && line.selectedVariant === variantName && !line.isCustom);
-      if (existing) return prev.map((line) => (line === existing ? { ...line, quantity: line.quantity + 1 } : line));
+      if (existing) {
+        // A line with sizes gets its quantity from the sizes
+        return hasSizes(existing) ? prev : prev.map((line) => (line === existing ? { ...line, quantity: line.quantity + 1 } : line));
+      }
       return [
         ...prev,
         {
@@ -142,6 +177,10 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
           productServiceId: item.id,
           itemName: item.name,
           selectedVariant: variantName,
+          unit: item.unit || null,
+          usesSizes: Boolean(item.usesSizes),
+          sizeBreakdown: null,
+          sizePrices: sizePricesFor(item, variantName),
           itemDescription: item.description || "",
           category: item.categoryName || "General",
           itemType: item.type,
@@ -165,6 +204,9 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
         productServiceId: null,
         itemName: "",
         selectedVariant: null,
+        unit: null,
+        usesSizes: false,
+        sizeBreakdown: null,
         itemDescription: "",
         category: "General",
         itemType: "product",
@@ -189,7 +231,7 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
 
   const handleSave = async () => {
     if (lines.length === 0) return setError("An order needs at least one item.");
-    for (const [index, line] of lines.entries()) {
+    for (const [index, line] of viewLines.entries()) {
       const label = line.itemName.trim() || `item #${index + 1}`;
       if (!line.itemName.trim()) return setError(`Enter a name for item #${index + 1}.`);
       if (line.quantity < 1) return setError(`Enter a quantity of at least 1 for ${label}.`);
@@ -199,6 +241,8 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
       if (isAdjusted(line) && !line.priceAdjustmentReason.trim()) {
         return setError(`Add a price adjustment reason for ${label} (catalog price ${formatCurrency(line.basePrice)}).`);
       }
+      const sizeError = sizeMismatch(line.sizeBreakdown, line.quantity);
+      if (sizeError) return setError(`${label}: ${sizeError}`);
     }
     if (!hasChanges) return setError("Nothing was changed.");
     if (belowPaid) {
@@ -206,16 +250,18 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
     }
     if (!reason.trim()) return setError("Please enter the reason for the change.");
 
-    const items: OrderItemEditLine[] = lines.map((line) =>
+    const items: OrderItemEditLine[] = viewLines.map((line) =>
       line.id && line.original
         ? {
             id: line.id,
             quantity: line.quantity,
             finalUnitPrice: line.finalUnitPrice,
             priceAdjustmentReason: isAdjusted(line) ? line.priceAdjustmentReason.trim() : null,
+            sizeBreakdown: cleanSizes(line.sizeBreakdown),
             previous: {
               quantity: Number(line.original.quantity),
               finalUnitPrice: Number(line.original.finalUnitPrice),
+              subtotal: Number(line.original.subtotal),
               quantityCompleted: Number(line.original.quantityCompleted),
             },
           }
@@ -223,6 +269,8 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
             productServiceId: line.productServiceId,
             itemName: line.itemName.trim(),
             selectedVariant: line.selectedVariant,
+            unit: line.unit,
+            sizeBreakdown: cleanSizes(line.sizeBreakdown),
             itemDescription: line.itemDescription,
             category: line.category,
             itemType: line.itemType,
@@ -277,8 +325,9 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
           </p>
 
           <ul className="space-y-3">
-            {lines.map((line) => {
-              const subtotal = cents(line.quantity * line.finalUnitPrice) / 100;
+            {viewLines.map((line) => {
+              const subtotal = lineSubtotal(line);
+              const sized = hasSizes(line);
               const changed = lineChanged(line);
               const adjusted = isAdjusted(line);
               return (
@@ -315,7 +364,7 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
                           {line.itemType === "service" ? <Briefcase className="h-3 w-3 text-sky-600" /> : <Boxes className="h-3 w-3 text-pink-600" />}
                           {line.isCustom ? "Custom" : line.category}
                         </span>
-                        {!line.isCustom && line.productServiceId && <span>Catalog {formatCurrency(line.basePrice)}</span>}
+                        {!line.isCustom && line.productServiceId && <span>Catalog {formatCurrency(line.basePrice)}{perUnit(line.unit) && ` ${perUnit(line.unit)}`}</span>}
                         {line.id ? (
                           <span className={cn("font-semibold", line.quantityCompleted > 0 ? "text-emerald-700" : "text-slate-400")}>
                             {line.quantityCompleted}/{line.original?.quantity} produced
@@ -351,24 +400,36 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
 
                   <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-[110px_160px_1fr]">
                     <label className="block text-[11px] font-semibold text-slate-600">
-                      Quantity
-                      <QuantityInput
-                        value={line.quantity}
-                        onChange={(value) => update(line.key, { quantity: value })}
-                        className={cn(inputClass, "mt-1", line.quantity < line.quantityCompleted && "border-rose-400")}
-                      />
+                      Quantity{line.unit && line.unit !== "pc" ? ` (${line.unit})` : ""}
+                      {sized ? (
+                        <p className={cn("mt-1 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-800", line.quantity < line.quantityCompleted && "border-rose-400")}>
+                          {line.quantity} <span className="text-[10px] font-normal text-slate-400">from sizes</span>
+                        </p>
+                      ) : (
+                        <QuantityInput
+                          value={line.quantity}
+                          onChange={(value) => update(line.key, { quantity: value })}
+                          className={cn(inputClass, "mt-1", line.quantity < line.quantityCompleted && "border-rose-400")}
+                        />
+                      )}
                       {line.original && line.quantity !== Number(line.original.quantity) && (
                         <span className="mt-0.5 block font-normal text-slate-400">was {line.original.quantity}</span>
                       )}
                     </label>
                     <label className="block text-[11px] font-semibold text-slate-600">
                       Unit price
-                      <PriceInput
-                        value={line.finalUnitPrice}
-                        onChange={(value) => update(line.key, { finalUnitPrice: value })}
-                        className={cn(inputClass, "mt-1")}
-                      />
-                      {line.original && cents(line.finalUnitPrice) !== cents(Number(line.original.finalUnitPrice)) && (
+                      {sized ? (
+                        <p className="mt-1 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                          {sizesVary(line) ? "Per size" : formatCurrency(line.finalUnitPrice)}
+                        </p>
+                      ) : (
+                        <PriceInput
+                          value={line.finalUnitPrice}
+                          onChange={(value) => update(line.key, { finalUnitPrice: value })}
+                          className={cn(inputClass, "mt-1")}
+                        />
+                      )}
+                      {!sized && line.original && cents(line.finalUnitPrice) !== cents(Number(line.original.finalUnitPrice)) && (
                         <span className="mt-0.5 block font-normal text-slate-400">was {formatCurrency(Number(line.original.finalUnitPrice))}</span>
                       )}
                     </label>
@@ -378,6 +439,19 @@ export default function EditOrderItemsModal({ order, onClose, onSaved }: EditOrd
                     </div>
                   </div>
 
+                  {line.usesSizes || line.sizeBreakdown != null || catalogItems.some((c) => c.id === line.productServiceId && c.usesSizes) ? (
+                    <SizeBreakdownInput className="mt-2" line={line} onChange={(sizes) => updateSizes(line, sizes)} />
+                  ) : (
+                    line.isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => update(line.key, { sizeBreakdown: [] })}
+                        className="mt-2 text-[11px] font-semibold text-sky-700 hover:underline"
+                      >
+                        + Add shirt sizes
+                      </button>
+                    )
+                  )}
                   {adjusted && (
                     <label className="mt-2 block text-[11px] font-semibold text-amber-800">
                       Price changed from catalog — reason

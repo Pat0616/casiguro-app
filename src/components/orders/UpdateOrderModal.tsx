@@ -20,6 +20,7 @@ import PaymentsPanel from "@/components/orders/PaymentsPanel";
 import ReasonModal from "@/components/orders/ReasonModal";
 import DeadlineModal from "@/components/orders/DeadlineModal";
 import EditOrderItemsModal from "@/components/orders/EditOrderItemsModal";
+import { SizeBreakdownSummary } from "@/components/orders/SizeBreakdownInput";
 import ProductionQtyInput, { parseAdded } from "@/components/orders/ProductionQtyInput";
 
 interface UpdateOrderModalProps {
@@ -371,6 +372,7 @@ export default function UpdateOrderModal({ order, onClose, onOrderChange, onSave
                       {item.itemDescription && (
                         <p className="text-xs text-slate-500 mt-0.5">{item.itemDescription}</p>
                       )}
+                      <SizeBreakdownSummary sizes={item.sizeBreakdown} className="mt-1.5" />
                       </div>
                     </div>
 
@@ -384,6 +386,7 @@ export default function UpdateOrderModal({ order, onClose, onOrderChange, onSave
                         )}
                         <span className={cn("text-3xl", saved !== item.quantityCompleted && "text-sky-600")}>{item.quantityCompleted}</span>
                         <span className="text-lg text-slate-400">/ {quantity}</span>
+                        {item.unit && item.unit !== "pc" && <span className="text-sm font-bold text-slate-400">{item.unit}</span>}
                       </p>
                       <span
                         className={cn(

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Calendar, Check, Phone, Plus, Save, Send, User } from "lucide-react";
-import type { CatalogItem, Quotation, QuotationItem } from "@/types";
+import type { CatalogItem, Quotation, QuotationItem, SizePrice, SizeQuantity } from "@/types";
+import { cleanSizes, formatQuantity, hasSizes, lineAdjusted, sizeMismatch, sizePricesFor, withSizes } from "@/lib/catalogOptions";
 import { getCatalogItems } from "@/utils/catalogAPI";
 import { categoryOptionNames, getCategories } from "@/utils/categoryAPI";
 import { createQuotation, type NewQuotationPayload } from "@/utils/quotationAPI";
@@ -17,7 +18,7 @@ interface NewQuotationModalProps {
 }
 
 const defaultValidityDays = 14;
-type QuotationCartItem = QuotationItem & { tempId: string };
+type QuotationCartItem = QuotationItem & { tempId: string; usesSizes?: boolean; sizePrices?: SizePrice[] | null };
 
 function makeCartItem(): QuotationCartItem {
   return {
@@ -134,13 +135,15 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
 
   const handleAddCatalogItem = (catalogItem: CatalogItem, variant?: { name: string; price: number }) => {
     const basePrice = Number(variant?.price ?? catalogItem.basePrice ?? catalogItem.defaultUnitPrice ?? 0);
+    const sizePrices = sizePricesFor(catalogItem, variant?.name || null);
     setItems((prev) => {
       const existingIndex = prev.findIndex(
         (item) => item.productServiceId === catalogItem.id && item.selectedVariant === (variant?.name || null)
       );
       if (existingIndex >= 0) {
         return prev.map((item, index) =>
-          index === existingIndex
+          // A line with sizes gets its quantity from the sizes, so adding again leaves it alone
+          index === existingIndex && !hasSizes(item)
             ? { ...item, quantity: item.quantity + 1, subtotal: Number(((item.quantity + 1) * item.finalUnitPrice).toFixed(2)) }
             : item
         );
@@ -153,6 +156,9 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
           itemName: catalogItem.name,
           itemDescription: catalogItem.description || "",
           selectedVariant: variant?.name || null,
+          unit: catalogItem.unit || null,
+          usesSizes: Boolean(catalogItem.usesSizes),
+          sizePrices,
           category: catalogItem.categoryName || "General",
           itemType: catalogItem.type,
           isCustom: false,
@@ -186,6 +192,9 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
     );
   };
 
+  const handleSizesChange = (tempId: string, sizes: SizeQuantity[] | null) =>
+    setItems((prev) => prev.map((item) => (item.tempId === tempId ? withSizes(item, sizes) : item)));
+
   const handleContinue = () => {
     if (items.length === 0) {
       setFormError("Add at least one product or service to continue.");
@@ -200,8 +209,13 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
         setFormError(`Enter a quantity of at least 1 for ${item.itemName}.`);
         return;
       }
-      if (!item.isCustom && item.productServiceId && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001 && !item.priceAdjustmentReason?.trim()) {
+      if (lineAdjusted(item) && !item.priceAdjustmentReason?.trim()) {
         setFormError(`Add a price adjustment reason for ${item.itemName}.`);
+        return;
+      }
+      const sizeError = sizeMismatch(item.sizeBreakdown, item.quantity);
+      if (sizeError) {
+        setFormError(`${item.itemName}: ${sizeError}`);
         return;
       }
     }
@@ -236,7 +250,7 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
         setStep(1);
         return;
       }
-      if (!item.isCustom && item.productServiceId && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001 && !item.priceAdjustmentReason?.trim()) {
+      if (lineAdjusted(item) && !item.priceAdjustmentReason?.trim()) {
         setFormError(`Add a price adjustment reason for ${item.itemName}.`);
         setStep(1);
         return;
@@ -256,6 +270,8 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
           itemName: item.itemName.trim(),
           itemDescription: item.itemDescription?.trim() || undefined,
           selectedVariant: item.selectedVariant,
+          unit: item.unit || null,
+          sizeBreakdown: cleanSizes(item.sizeBreakdown),
           category: item.category?.trim() || "General",
           itemType: item.itemType,
           isCustom: item.isCustom,
@@ -263,7 +279,7 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
           basePrice: item.basePrice,
           finalUnitPrice: item.finalUnitPrice,
           priceAdjustmentReason:
-            item.productServiceId && Math.abs(item.finalUnitPrice - item.basePrice) > 0.001
+            lineAdjusted(item)
               ? item.priceAdjustmentReason?.trim() || null
               : null,
           subtotal: item.subtotal,
@@ -340,6 +356,7 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
                   onAddCustom={() => setItems((prev) => [...prev, makeCartItem()])}
                   onChange={handleChangeItem}
                   onRemove={(tempId) => setItems((prev) => prev.filter((item) => item.tempId !== tempId))}
+                  onSizesChange={handleSizesChange}
                 />
                 <div className="flex shrink-0 items-center justify-end gap-2">
                   <button type="button" onClick={() => setMobileCatalogOpen(true)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-700 lg:hidden">
@@ -393,7 +410,7 @@ export default function NewQuotationModal({ open, onClose, onCreated }: NewQuota
               <aside className="h-fit rounded-2xl border border-slate-200 bg-slate-50 p-4">
                 <h3 className="font-bold text-slate-900">Quotation summary</h3>
                 <div className="mt-3 space-y-2 border-b border-slate-200 pb-3">
-                  {items.map((item) => <div key={item.tempId} className="flex justify-between gap-3 text-xs"><span className="line-clamp-1 text-slate-600">{item.quantity} × {item.itemName}{item.selectedVariant ? ` (${item.selectedVariant})` : ""}</span><span className="shrink-0 font-semibold text-slate-800">{formatCurrency(item.subtotal)}</span></div>)}
+                  {items.map((item) => <div key={item.tempId} className="flex justify-between gap-3 text-xs"><span className="line-clamp-1 text-slate-600">{formatQuantity(item.quantity, item.unit)} × {item.itemName}{item.selectedVariant ? ` (${item.selectedVariant})` : ""}</span><span className="shrink-0 font-semibold text-slate-800">{formatCurrency(item.subtotal)}</span></div>)}
                 </div>
                 <div className="mt-3 flex justify-between text-sm font-bold"><span>Total</span><span>{formatCurrency(totalQuotationAmount)}</span></div>
                 <p className="mt-1 text-xs text-slate-500">{totalQuotationQuantity} total units</p>

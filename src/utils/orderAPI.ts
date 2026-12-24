@@ -1,6 +1,6 @@
 // casiguro-app/src/utils/orderAPI.ts
 import { apiRequest } from "./RestAPI";
-import type { NewOrderFormData, Order, OrderDocuments, OrderUpdatePayload, PaymentInput } from "@/types";
+import type { NewOrderFormData, Order, OrderDocuments, OrderUpdatePayload, PaymentInput, SizeQuantity } from "@/types";
 
 export function getOrders(): Promise<Order[]> {
   return apiRequest("/api/orders", { method: "GET" });
@@ -45,6 +45,9 @@ export interface OrderItemEditLine {
   productServiceId?: string | null;
   itemName?: string;
   selectedVariant?: string | null;
+  unit?: string | null;
+  /** Shirt sizes; sent for existing lines too (null clears) */
+  sizeBreakdown?: SizeQuantity[] | null;
   itemDescription?: string;
   category?: string;
   itemType?: "product" | "service";
@@ -52,7 +55,7 @@ export interface OrderItemEditLine {
   quantity: number;
   finalUnitPrice: number;
   priceAdjustmentReason?: string | null;
-  previous?: { quantity: number; finalUnitPrice: number; quantityCompleted: number };
+  previous?: { quantity: number; finalUnitPrice: number; subtotal?: number; quantityCompleted: number };
 }
 
 /**
